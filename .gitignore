@@ -1,0 +1,3 @@
+.streamlit/secrets.toml
+laundry.db
+__pycache__/

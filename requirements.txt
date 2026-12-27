@@ -1,0 +1,9 @@
+streamlit>=1.50
+pandas
+sqlalchemy>=2
+psycopg2-binary
+folium
+streamlit-folium
+qrcode[pil]
+geopy
+opencv-python-headless

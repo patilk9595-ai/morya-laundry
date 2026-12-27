@@ -1,5 +1,6 @@
-import hmac, io, json, uuid, datetime as dt
-from urllib.parse import quote
+import hmac, io, json, re, uuid, datetime as dt
+from urllib.parse import quote, unquote, urlparse
+import requests
 import cv2, numpy as np
 import folium, pandas as pd, qrcode, streamlit as st
 from geopy.geocoders import Nominatim
@@ -41,10 +42,42 @@ def message(o):
 def total(items):
     return sum(i["qty"] * i["price"] for i in items)
 
+def read_location(text):
+    """Coordinates from '18.69, 73.81' or a Google Maps link; None if there are none."""
+    url = re.search(r"https://\S+", text)
+    if url:
+        text = url.group()
+        try:
+            for _ in range(3):
+                if urlparse(text).hostname not in ("maps.app.goo.gl", "goo.gl"):
+                    break
+                text = requests.get(text, allow_redirects=False, timeout=10).headers.get("location", "")
+        except requests.RequestException:
+            return None
+        text = unquote(text)
+    num = r"(-?\d{1,3}\.\d+)"
+    for pattern in (f"!3d{num}!4d{num}", f"(?:[?&](?:q|query|destination)=|/search/){num},[ +]*{num}",
+                    f"@{num},{num}", f"^\\s*{num}\\s*,\\s*{num}\\s*$"):
+        if m := re.search(pattern, text):
+            return float(m[1]), float(m[2])
+    return None
+
 @st.cache_data(ttl=86400, show_spinner=False)
 def geocode(query):
-    hit = Nominatim(user_agent="morya-laundrylux").geocode(query, country_codes="in", timeout=10)
-    return (hit.latitude, hit.longitude) if hit else None
+    key = st.secrets.get("GOOGLE_MAPS_API_KEY", "")
+    if key:
+        reply = requests.post("https://places.googleapis.com/v1/places:searchText", timeout=10,
+            headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.location"},
+            json={"textQuery": query, "regionCode": "IN",
+                  "locationBias": {"circle": {"center": {"latitude": 18.69, "longitude": 73.81}, "radius": 30000}}})
+        reply.raise_for_status()
+        places = reply.json().get("places")
+        return (places[0]["location"]["latitude"], places[0]["location"]["longitude"]) if places else None
+    finder = Nominatim(user_agent="morya-laundrylux")
+    for q in (f"{query}, Pimpri-Chinchwad", f"{query}, Pune", query):
+        if hit := finder.geocode(q, country_codes="in", timeout=10):
+            return (hit.latitude, hit.longitude)
+    return None
 
 def show_map(key, spot):
     m = folium.Map(location=spot or [18.69, 73.81], zoom_start=16 if spot else 13)
@@ -53,14 +86,15 @@ def show_map(key, spot):
     return st_folium(m, height=300, use_container_width=True, key=f"{key}{spot}", returned_objects=["last_clicked"])
 
 def pick_location(key, saved=None):
-    query = st.text_input("Search area, society or landmark", key=f"{key}_q")
+    query = st.text_input("Search area or society, or paste a Google Maps link", key=f"{key}_q")
     if st.button("Search map", key=f"{key}_b") and query:
         try:
-            found = geocode(query)
+            found = read_location(query) or geocode(query)
             if found:
                 st.session_state[key] = found
             else:
-                st.warning("Not found. Try the society or area name, then tap the exact spot.")
+                st.warning("Not found. Search your area (for example, Chikhali) and tap your building, "
+                           "or paste the location from Google Maps.")
         except Exception:
             st.warning("Map search is unavailable right now. Tap the map instead.")
     spot = st.session_state.get(key) or saved
